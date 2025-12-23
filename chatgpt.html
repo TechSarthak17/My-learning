@@ -1,0 +1,469 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<title>3D Gesture Particle Playground</title>
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+
+<!-- ========== Minimal Modern UI ========== -->
+<style>
+  html, body {
+    margin: 0;
+    padding: 0;
+    background: #0b0e13;
+    color: #eaeaf0;
+    font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+    overflow: hidden;
+  }
+
+  canvas {
+    display: block;
+  }
+
+  .panel {
+    position: absolute;
+    top: 16px;
+    left: 16px;
+    width: 280px;
+    background: rgba(20, 24, 35, 0.85);
+    backdrop-filter: blur(12px);
+    border-radius: 14px;
+    padding: 14px;
+    box-shadow: 0 20px 40px rgba(0,0,0,0.4);
+  }
+
+  .panel h2 {
+    font-size: 14px;
+    font-weight: 600;
+    margin: 0 0 10px;
+    opacity: 0.9;
+  }
+
+  .row {
+    display: flex;
+    align-items: center;
+    margin-bottom: 10px;
+    gap: 8px;
+  }
+
+  .row label {
+    flex: 1;
+    font-size: 12px;
+    opacity: 0.8;
+  }
+
+  .row input[type="range"],
+  .row input[type="color"],
+  .row select {
+    flex: 1.2;
+  }
+
+  .templates {
+    display: grid;
+    grid-template-columns: repeat(5, 1fr);
+    gap: 6px;
+    margin-bottom: 10px;
+  }
+
+  .template-btn {
+    background: #1a1f2e;
+    border-radius: 8px;
+    text-align: center;
+    padding: 6px 0;
+    cursor: pointer;
+    font-size: 14px;
+    transition: background 0.2s, transform 0.2s;
+  }
+
+  .template-btn:hover {
+    background: #2a3050;
+    transform: translateY(-1px);
+  }
+
+  .template-btn.active {
+    background: #4c63ff;
+  }
+
+  .footer {
+    position: absolute;
+    bottom: 12px;
+    left: 12px;
+    right: 12px;
+    font-size: 11px;
+    opacity: 0.6;
+    text-align: center;
+  }
+
+  .top-right {
+    position: absolute;
+    top: 16px;
+    right: 16px;
+    display: flex;
+    gap: 8px;
+  }
+
+  button {
+    background: #1a1f2e;
+    color: #fff;
+    border: none;
+    border-radius: 10px;
+    padding: 8px 12px;
+    cursor: pointer;
+  }
+
+  button:hover {
+    background: #2a3050;
+  }
+
+  .hidden {
+    display: none;
+  }
+</style>
+
+<!-- ========== Three.js ========== -->
+<script src="https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.min.js"></script>
+
+<!-- ========== MediaPipe Hands (lightweight) ========== -->
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js"></script>
+
+</head>
+<body>
+
+<div class="panel">
+  <h2>Particle Playground</h2>
+
+  <div class="templates">
+    <div class="template-btn active" data-template="heart">❤️</div>
+    <div class="template-btn" data-template="flower">🌸</div>
+    <div class="template-btn" data-template="saturn">🪐</div>
+    <div class="template-btn" data-template="buddha">🧘</div>
+    <div class="template-btn" data-template="fireworks">🎆</div>
+  </div>
+
+  <div class="row">
+    <label>Color</label>
+    <input type="color" id="colorPicker" value="#ff5fa2">
+  </div>
+
+  <div class="row">
+    <label>Particles</label>
+    <input type="range" id="countSlider" min="500" max="15000" step="500" value="6000">
+  </div>
+
+  <div class="row">
+    <label>Size</label>
+    <input type="range" id="sizeSlider" min="1" max="10" step="0.5" value="3">
+  </div>
+
+  <div class="row">
+    <label>Noise</label>
+    <input type="range" id="noiseSlider" min="0" max="2" step="0.05" value="0.6">
+  </div>
+
+  <div class="row">
+    <label>Camera Gestures</label>
+    <input type="checkbox" id="cameraToggle" checked>
+  </div>
+</div>
+
+<div class="top-right">
+  <button id="screenshotBtn">📸 Screenshot</button>
+</div>
+
+<div class="footer">
+  Hands open → expand • Hands close → contract • Quick close → fireworks • Mouse drag = fallback
+</div>
+
+<video id="video" class="hidden" playsinline></video>
+
+<script>
+/* ============================================================
+   CONFIGURATION (tweak freely)
+   ============================================================ */
+
+// Gesture sensitivity thresholds
+const GESTURE = {
+  openThreshold: 0.22,   // finger spread
+  closeThreshold: 0.12,  // fist
+  snapSpeed: 0.08        // quick close → fireworks
+};
+
+// Performance fallback
+const MAX_PARTICLES_MOBILE = 5000;
+
+/* ============================================================
+   THREE.JS SETUP
+   ============================================================ */
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x0b0e13);
+
+const camera = new THREE.PerspectiveCamera(
+  60,
+  window.innerWidth / window.innerHeight,
+  0.1,
+  100
+);
+camera.position.z = 8;
+
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+document.body.appendChild(renderer.domElement);
+
+// Lights (subtle)
+scene.add(new THREE.AmbientLight(0xffffff, 0.4));
+
+/* ============================================================
+   PARTICLE SYSTEM (GPU-friendly)
+   ============================================================ */
+
+let particleCount = 6000;
+let geometry = new THREE.BufferGeometry();
+let positions = new Float32Array(particleCount * 3);
+let targetPositions = new Float32Array(particleCount * 3);
+
+function generateTemplate(name) {
+  for (let i = 0; i < particleCount; i++) {
+    let x = 0, y = 0, z = 0;
+
+    switch (name) {
+      case "heart": {
+        const t = Math.random() * Math.PI * 2;
+        const r = Math.sqrt(Math.random());
+        x = r * 16 * Math.pow(Math.sin(t), 3);
+        y = r * (13 * Math.cos(t) - 5 * Math.cos(2*t) - 2 * Math.cos(3*t));
+        z = (Math.random() - 0.5) * 2;
+        break;
+      }
+      case "flower": {
+        const a = Math.random() * Math.PI * 2;
+        const r = Math.sin(5 * a) * Math.random();
+        x = Math.cos(a) * r * 5;
+        y = Math.sin(a) * r * 5;
+        z = (Math.random() - 0.5) * 2;
+        break;
+      }
+      case "saturn": {
+        const a = Math.random() * Math.PI * 2;
+        const ring = Math.random() > 0.3;
+        const radius = ring ? 4 + Math.random() : Math.random() * 2;
+        x = Math.cos(a) * radius;
+        y = (Math.random() - 0.5) * 0.5;
+        z = Math.sin(a) * radius;
+        break;
+      }
+      case "buddha": {
+        x = (Math.random() - 0.5) * 3;
+        y = Math.random() * 5 - 2;
+        z = (Math.random() - 0.5) * 2;
+        break;
+      }
+      case "fireworks": {
+        const a = Math.random() * Math.PI * 2;
+        const r = Math.random() * 5;
+        x = Math.cos(a) * r;
+        y = Math.sin(a) * r;
+        z = (Math.random() - 0.5) * 2;
+        break;
+      }
+    }
+
+    targetPositions[i*3]     = x;
+    targetPositions[i*3 + 1] = y;
+    targetPositions[i*3 + 2] = z;
+  }
+}
+
+generateTemplate("heart");
+
+geometry.setAttribute(
+  "position",
+  new THREE.BufferAttribute(positions, 3)
+);
+
+const material = new THREE.ShaderMaterial({
+  uniforms: {
+    uColor: { value: new THREE.Color("#ff5fa2") },
+    uSize: { value: 3.0 }
+  },
+  vertexShader: `
+    uniform float uSize;
+    void main() {
+      vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
+      gl_PointSize = uSize * (300.0 / -mvPosition.z);
+      gl_Position = projectionMatrix * mvPosition;
+    }
+  `,
+  fragmentShader: `
+    uniform vec3 uColor;
+    void main() {
+      float d = length(gl_PointCoord - vec2(0.5));
+      if (d > 0.5) discard;
+      gl_FragColor = vec4(uColor, 1.0);
+    }
+  `,
+  transparent: true
+});
+
+const points = new THREE.Points(geometry, material);
+scene.add(points);
+
+/* ============================================================
+   GESTURE INPUT (MediaPipe Hands)
+   ============================================================ */
+
+let gestureScale = 1;
+let lastOpenness = 0;
+let cameraEnabled = true;
+
+const hands = new Hands({
+  locateFile: file => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`
+});
+
+hands.setOptions({
+  maxNumHands: 2,
+  modelComplexity: 0,
+  minDetectionConfidence: 0.6,
+  minTrackingConfidence: 0.6
+});
+
+hands.onResults(results => {
+  if (!cameraEnabled || results.multiHandLandmarks.length === 0) return;
+
+  let opennessSum = 0;
+  results.multiHandLandmarks.forEach(hand => {
+    const thumb = hand[4];
+    const index = hand[8];
+    const dx = thumb.x - index.x;
+    const dy = thumb.y - index.y;
+    opennessSum += Math.sqrt(dx*dx + dy*dy);
+  });
+
+  const openness = opennessSum / results.multiHandLandmarks.length;
+
+  // Smooth gesture response
+  if (openness > GESTURE.openThreshold) {
+    gestureScale += 0.05;
+  } else if (openness < GESTURE.closeThreshold) {
+    gestureScale -= 0.05;
+  }
+
+  // Fireworks snap
+  if (lastOpenness - openness > GESTURE.snapSpeed) {
+    generateTemplate("fireworks");
+  }
+
+  gestureScale = THREE.MathUtils.clamp(gestureScale, 0.5, 2.5);
+  lastOpenness = openness;
+});
+
+const videoElement = document.getElementById("video");
+const cameraMP = new Camera(videoElement, {
+  onFrame: async () => {
+    await hands.send({ image: videoElement });
+  },
+  width: 640,
+  height: 480
+});
+
+/* ============================================================
+   UI CONTROLS
+   ============================================================ */
+
+document.getElementById("cameraToggle").onchange = e => {
+  cameraEnabled = e.target.checked;
+  if (cameraEnabled) cameraMP.start();
+};
+
+document.getElementById("colorPicker").oninput = e => {
+  material.uniforms.uColor.value.set(e.target.value);
+};
+
+document.getElementById("sizeSlider").oninput = e => {
+  material.uniforms.uSize.value = parseFloat(e.target.value);
+};
+
+document.getElementById("countSlider").oninput = e => {
+  particleCount = parseInt(e.target.value);
+};
+
+document.querySelectorAll(".template-btn").forEach(btn => {
+  btn.onclick = () => {
+    document.querySelectorAll(".template-btn").forEach(b => b.classList.remove("active"));
+    btn.classList.add("active");
+    generateTemplate(btn.dataset.template);
+  };
+});
+
+document.getElementById("screenshotBtn").onclick = () => {
+  const a = document.createElement("a");
+  a.href = renderer.domElement.toDataURL("image/png");
+  a.download = "particles.png";
+  a.click();
+};
+
+/* ============================================================
+   MOUSE / TOUCH FALLBACK
+   ============================================================ */
+
+let isDragging = false;
+let lastX = 0;
+
+window.addEventListener("pointerdown", e => {
+  isDragging = true;
+  lastX = e.clientX;
+});
+
+window.addEventListener("pointerup", () => isDragging = false);
+
+window.addEventListener("pointermove", e => {
+  if (!isDragging || cameraEnabled) return;
+  gestureScale += (e.clientX - lastX) * 0.002;
+  lastX = e.clientX;
+});
+
+/* ============================================================
+   ANIMATION LOOP
+   ============================================================ */
+
+function animate() {
+  requestAnimationFrame(animate);
+
+  const pos = geometry.attributes.position.array;
+  for (let i = 0; i < pos.length; i++) {
+    pos[i] += (targetPositions[i] * gestureScale - pos[i]) * 0.08;
+  }
+  geometry.attributes.position.needsUpdate = true;
+
+  points.rotation.y += 0.0008;
+
+  renderer.render(scene, camera);
+}
+
+animate();
+
+/* ============================================================
+   START CAMERA (graceful permission)
+   ============================================================ */
+
+cameraMP.start().catch(() => {
+  cameraEnabled = false;
+  document.getElementById("cameraToggle").checked = false;
+  alert("Camera access denied. Gesture control disabled.");
+});
+
+/* ============================================================
+   RESIZE
+   ============================================================ */
+
+window.addEventListener("resize", () => {
+  camera.aspect = window.innerWidth / window.innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth, window.innerHeight);
+});
+</script>
+
+</body>
+</html>
